@@ -1,6 +1,131 @@
-workflows:
-    sample-workflow:
-        name: Codemagic Sample Workflow
-        max_build_duration: 120
-        instance_type: mac_mini_m2
+# codemagic.yaml - NOVA (Flutter + Supabase). Place at the REPOSITORY ROOT.
+# Repo layout assumed: backend/, supabase/, mobile_app/ (Flutter project inside).
+#
+# NOT validated by Codemagic yet - it checks the file when you load the repo.
+# If it reports an error, send me the message.
+#
+# BEFORE THE FIRST BUILD
+#  1. Run `flutter create --platforms android,ios --project-name nova_assistant --org com.nova .`
+#     inside mobile_app/ once, apply the manifest/Info.plist edits from mobile_app/README.md,
+#     and COMMIT the generated android/ and ios/ folders.
+#  2. In Codemagic: Teams > Environment variables, create a group named `nova_env` with:
+#       SUPABASE_URL        (https://YOUR-PROJECT.supabase.co)
+#       SUPABASE_ANON_KEY   (public anon key; NEVER the service-role or OpenAI key)
+#  3. Release Android only: upload your keystore in Codemagic (Teams > Code signing identities >
+#     Android keystores) with the reference name `nova_keystore`, and configure
+#     android/app/build.gradle(.kts) to read android/key.properties (written by the step below).
+#  4. iOS only: needs a paid Apple Developer account, an App Store Connect API key added in
+#     Codemagic as an integration named `nova_app_store_connect`, and a bundle id registered in Apple.
 
+workflows:
+
+  # Easiest way to get an installable APK on your phone. No signing needed.
+  android-debug-apk:
+    name: Android debug APK
+    max_build_duration: 45
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      groups:
+        - nova_env
+    scripts:
+      - name: Install packages
+        script: cd mobile_app && flutter pub get
+      - name: Analyze
+        script: cd mobile_app && flutter analyze
+      - name: Unit tests
+        script: cd mobile_app && flutter test
+      - name: Build debug APK
+        script: |
+          cd mobile_app
+          flutter build apk --debug \
+            --dart-define=SUPABASE_URL=$SUPABASE_URL \
+            --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+    artifacts:
+      - mobile_app/build/app/outputs/flutter-apk/*.apk
+
+  # Signed release bundle for Google Play (AAB) plus a release APK.
+  android-release:
+    name: Android release (AAB + APK)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: stable
+      groups:
+        - nova_env
+      android_signing:
+        - nova_keystore
+    scripts:
+      - name: Install packages
+        script: cd mobile_app && flutter pub get
+      - name: Analyze
+        script: cd mobile_app && flutter analyze
+      - name: Unit tests
+        script: cd mobile_app && flutter test
+      - name: Write key.properties from Codemagic signing
+        script: |
+          cat > mobile_app/android/key.properties <<EOF
+          storePassword=$CM_KEYSTORE_PASSWORD
+          keyPassword=$CM_KEY_PASSWORD
+          keyAlias=$CM_KEY_ALIAS
+          storeFile=$CM_KEYSTORE_PATH
+          EOF
+      - name: Build AAB
+        script: |
+          cd mobile_app
+          flutter build appbundle --release \
+            --dart-define=SUPABASE_URL=$SUPABASE_URL \
+            --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+      - name: Build APK
+        script: |
+          cd mobile_app
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL=$SUPABASE_URL \
+            --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+    artifacts:
+      - mobile_app/build/app/outputs/bundle/release/*.aab
+      - mobile_app/build/app/outputs/flutter-apk/*.apk
+
+  # iOS is untested in this project (Android was built first). Voice needs
+  # NSMicrophoneUsageDescription in ios/Runner/Info.plist and the permission_handler
+  # PERMISSION_MICROPHONE=1 flag in ios/Podfile before this will work on a device.
+  ios-testflight:
+    name: iOS (TestFlight)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: nova_app_store_connect
+    environment:
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+      groups:
+        - nova_env
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.nova.novaAssistant   # check Runner's actual bundle id
+    scripts:
+      - name: Install packages
+        script: cd mobile_app && flutter pub get
+      - name: Install pods
+        script: cd mobile_app/ios && pod install
+      - name: Analyze
+        script: cd mobile_app && flutter analyze
+      - name: Unit tests
+        script: cd mobile_app && flutter test
+      - name: Apply signing profiles to Xcode project
+        script: cd mobile_app && xcode-project use-profiles
+      - name: Build IPA
+        script: |
+          cd mobile_app
+          flutter build ipa --release \
+            --export-options-plist=/Users/builder/export_options.plist \
+            --dart-define=SUPABASE_URL=$SUPABASE_URL \
+            --dart-define=SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY
+    artifacts:
+      - mobile_app/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
