@@ -1,0 +1,27 @@
+name: nova_assistant
+description: NOVA personal AI voice assistant (Android).
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.4.0"
+
+# No version pins on purpose: `flutter pub get` resolves the newest compatible
+# releases. If a package update breaks the build, send me the error.
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: any
+  provider: any
+  supabase_flutter: any
+  flutter_webrtc: any
+  permission_handler: any
+  shared_preferences: any
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: any
+
+flutter:
+  uses-material-design: true
